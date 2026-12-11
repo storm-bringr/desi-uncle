@@ -1,0 +1,11 @@
+[project]
+name = "desi-uncle"
+version = "1.0.0"
+description = "Pre-completion LLM-as-a-Critic gate and rival-benchmarking tool for coding agents"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

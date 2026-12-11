@@ -1,0 +1,5 @@
+{
+  "name": "desi-uncle",
+  "version": "1.0.0",
+  "description": "Pre-completion LLM-as-a-Critic gate that audits agent diffs and benchmarks against a rival LLM using pluggable personas (Desi Uncle, Staff Engineer, Security Auditor)."
+}

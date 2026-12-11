@@ -1,0 +1,13 @@
+{
+  "name": "desi-uncle",
+  "owner": {
+    "name": "desi-uncle"
+  },
+  "plugins": [
+    {
+      "name": "desi-uncle",
+      "source": "./",
+      "description": "Pre-completion LLM-as-a-Critic hook and CLI for Claude Code and Antigravity."
+    }
+  ]
+}
