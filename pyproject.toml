@@ -1,7 +1,7 @@
 [project]
 name = "desi-uncle"
-version = "1.0.0"
-description = "Pre-completion LLM-as-a-Critic gate and rival-benchmarking tool for coding agents"
+version = "1.1.0"
+description = "Universal, zero-dependency LLM-as-a-Critic pre-completion gate supporting all major coding agents and AI providers"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

@@ -14,4 +14,4 @@ Before concluding any task that modifies 10 or more lines of source code:
 2. Check the exit status and output:
    - **Exit code `0` (`PASS`):** You may present your final walkthrough to the user.
    - **Exit code `2` (`REVISE:`):** Treat the critic's output as blocking review feedback. Fix every cited bug, edge case, or security issue in the workspace, then re-run `scripts/llm_critic.py` once to verify before concluding.
-3. Do not bypass this gate unless `JUDGE_API_KEY` is unset or the changes are documentation-only.
+3. Do not bypass this gate unless no provider API key (or local model endpoint) is configured or the changes are documentation-only.

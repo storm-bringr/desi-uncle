@@ -21,6 +21,113 @@ def env_int(name, default):
         return default
 
 
+# --- Provider Presets (Zero-Dependency Stdlib Adapters) ---
+PROVIDER_ALIASES = {
+    "claude": "anthropic",
+    "google": "gemini",
+    "google-gemini": "gemini",
+    "vertex": "gemini",
+    "grok": "xai",
+    "local": "ollama",
+    "llama.cpp": "ollama",
+    "vllm": "openai-compatible",
+    "azure-openai": "azure",
+}
+
+PROVIDER_PRESETS = {
+    "openai": {
+        "protocol": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-5",
+        "env_keys": ("OPENAI_API_KEY",),
+    },
+    "anthropic": {
+        "protocol": "anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "default_model": "claude-sonnet-4-5",
+        "env_keys": ("ANTHROPIC_API_KEY",),
+    },
+    "gemini": {
+        "protocol": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "default_model": "gemini-2.5-pro",
+        "env_keys": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    },
+    "openrouter": {
+        "protocol": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "openai/gpt-5",
+        "env_keys": ("OPENROUTER_API_KEY",),
+    },
+    "deepseek": {
+        "protocol": "openai",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "env_keys": ("DEEPSEEK_API_KEY",),
+    },
+    "groq": {
+        "protocol": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "env_keys": ("GROQ_API_KEY",),
+    },
+    "xai": {
+        "protocol": "openai",
+        "base_url": "https://api.x.ai/v1",
+        "default_model": "grok-3",
+        "env_keys": ("XAI_API_KEY",),
+    },
+    "mistral": {
+        "protocol": "openai",
+        "base_url": "https://api.mistral.ai/v1",
+        "default_model": "mistral-large-latest",
+        "env_keys": ("MISTRAL_API_KEY",),
+    },
+    "together": {
+        "protocol": "openai",
+        "base_url": "https://api.together.xyz/v1",
+        "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "env_keys": ("TOGETHER_API_KEY",),
+    },
+    "azure": {
+        "protocol": "azure",
+        "base_url": "",
+        "default_model": "gpt-5",
+        "env_keys": ("AZURE_OPENAI_API_KEY",),
+    },
+    "ollama": {
+        "protocol": "openai",
+        "base_url": "http://localhost:11434/v1",
+        "default_model": "qwen2.5-coder:32b",
+        "env_keys": (),
+    },
+    "lmstudio": {
+        "protocol": "openai",
+        "base_url": "http://localhost:1234/v1",
+        "default_model": "local-model",
+        "env_keys": (),
+    },
+    "openai-compatible": {
+        "protocol": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-5",
+        "env_keys": ("OPENAI_API_KEY",),
+    },
+}
+
+PROVIDER_ENV_DETECTION_ORDER = (
+    "openai",
+    "anthropic",
+    "gemini",
+    "openrouter",
+    "deepseek",
+    "groq",
+    "xai",
+    "mistral",
+    "together",
+    "azure",
+)
+
 # --- Mode, Persona & Gating Configuration ---
 CRITIC_MODE = os.environ.get("CRITIC_MODE", "direct").strip().lower()  # "direct" | "rival"
 CRITIC_PERSONA = os.environ.get("CRITIC_PERSONA", "desi-uncle").strip().lower()
@@ -28,16 +135,18 @@ MIN_CHANGED_LINES = env_int("MIN_CHANGED_LINES", 10)
 FORCE_KEYWORDS = ("review", "careful", "audit", "critic", "edge case")
 
 # --- Rival Model Configuration (used in "rival" mode) ---
-RIVAL_BASE_URL = os.environ.get("RIVAL_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-RIVAL_API_KEY = os.environ.get("RIVAL_API_KEY", os.environ.get("OPENAI_API_KEY", ""))
-RIVAL_MODEL = os.environ.get("RIVAL_MODEL", "gpt-5")
+RIVAL_PROVIDER = os.environ.get("RIVAL_PROVIDER", "").strip().lower()
+RIVAL_BASE_URL = os.environ.get("RIVAL_BASE_URL", "").rstrip("/")
+RIVAL_API_KEY = os.environ.get("RIVAL_API_KEY", "")
+RIVAL_MODEL = os.environ.get("RIVAL_MODEL", "")
 RIVAL_NAME = os.environ.get("RIVAL_NAME", "Sharma ji's beta")
 RIVAL_MAX_TOKENS = env_int("RIVAL_MAX_TOKENS", 1200)
 
 # --- Judge / Critic Model Configuration (used in both modes) ---
-JUDGE_BASE_URL = os.environ.get("JUDGE_BASE_URL", RIVAL_BASE_URL).rstrip("/")
-JUDGE_API_KEY = os.environ.get("JUDGE_API_KEY", RIVAL_API_KEY)
-JUDGE_MODEL = os.environ.get("JUDGE_MODEL", RIVAL_MODEL)
+JUDGE_PROVIDER = os.environ.get("JUDGE_PROVIDER", "").strip().lower()
+JUDGE_BASE_URL = os.environ.get("JUDGE_BASE_URL", "").rstrip("/")
+JUDGE_API_KEY = os.environ.get("JUDGE_API_KEY", "")
+JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "")
 JUDGE_MAX_TOKENS = env_int("JUDGE_MAX_TOKENS", 600)
 
 # --- Context Budgets & Timeouts ---
@@ -272,6 +381,116 @@ def collect_head_baseline_files(cwd):
     return "\n\n".join(snippets)
 
 
+def normalize_provider_name(provider):
+    key = (provider or "").strip().lower()
+    if not key:
+        return ""
+    return PROVIDER_ALIASES.get(key, key)
+
+
+def detect_provider(provider="", base_url="", model="", allow_env_fallback=False):
+    explicit = normalize_provider_name(provider)
+    if explicit:
+        return explicit
+
+    if base_url:
+        try:
+            parsed = urllib.parse.urlparse(base_url)
+            host = (parsed.hostname or "").lower()
+            path = (parsed.path or "").lower()
+            port = parsed.port
+        except ValueError:
+            host, path, port = "", "", None
+
+        if "anthropic.com" in host:
+            return "anthropic"
+        if "generativelanguage.googleapis.com" in host:
+            return "openai" if "/openai" in path else "gemini"
+        if host.endswith(".openai.azure.com") or host.endswith(".cognitiveservices.azure.com"):
+            return "azure"
+        if "openrouter.ai" in host:
+            return "openrouter"
+        if "deepseek.com" in host:
+            return "deepseek"
+        if "groq.com" in host:
+            return "groq"
+        if host == "api.x.ai" or host.endswith(".x.ai"):
+            return "xai"
+        if "mistral.ai" in host:
+            return "mistral"
+        if "together.xyz" in host:
+            return "together"
+        if host in {"localhost", "127.0.0.1", "::1"} and port == 11434:
+            return "ollama"
+        if host in {"localhost", "127.0.0.1", "::1"} and port == 1234:
+            return "lmstudio"
+
+    if model:
+        base_model = model.rsplit("/", 1)[-1].strip().lower()
+        if base_model.startswith("claude-"):
+            return "anthropic"
+        if base_model.startswith("gemini-"):
+            return "gemini"
+        if base_model.startswith("deepseek-"):
+            return "deepseek"
+        if base_model.startswith("grok-"):
+            return "xai"
+        if base_model.startswith(("mistral-", "codestral-", "devstral-")):
+            return "mistral"
+
+    if allow_env_fallback:
+        for candidate in PROVIDER_ENV_DETECTION_ORDER:
+            for env_key in PROVIDER_PRESETS[candidate]["env_keys"]:
+                if os.environ.get(env_key):
+                    return candidate
+
+    return "openai"
+
+
+def resolve_endpoint_config(role="judge", cli_provider="", cli_model="", cli_base_url=""):
+    if role == "rival":
+        raw_provider = cli_provider or RIVAL_PROVIDER
+        raw_base_url = (cli_base_url or RIVAL_BASE_URL).rstrip("/")
+        raw_model = cli_model or RIVAL_MODEL
+        raw_api_key = RIVAL_API_KEY
+    else:
+        raw_provider = cli_provider or JUDGE_PROVIDER or RIVAL_PROVIDER
+        raw_base_url = (cli_base_url or JUDGE_BASE_URL or RIVAL_BASE_URL).rstrip("/")
+        raw_model = cli_model or JUDGE_MODEL or RIVAL_MODEL
+        raw_api_key = JUDGE_API_KEY or RIVAL_API_KEY
+
+    allow_env_fallback = not any([raw_provider, raw_base_url, raw_model, raw_api_key])
+    provider = detect_provider(
+        provider=raw_provider,
+        base_url=raw_base_url,
+        model=raw_model,
+        allow_env_fallback=allow_env_fallback,
+    )
+    preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["openai-compatible"])
+
+    base_url = raw_base_url or preset["base_url"]
+    if provider == "azure" and not base_url:
+        base_url = os.environ.get("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
+
+    model = raw_model or preset["default_model"]
+
+    api_key = raw_api_key
+    if not api_key:
+        for env_key in preset["env_keys"]:
+            val = os.environ.get(env_key, "")
+            if val:
+                api_key = val
+                break
+
+    return {
+        "provider": provider,
+        "protocol": preset["protocol"],
+        "base_url": base_url.rstrip("/"),
+        "model": model,
+        "api_key": api_key,
+    }
+
+
 def uses_reasoning_payload(model):
     base_name = (model or "").rsplit("/", 1)[-1].strip().lower()
     return bool(re.match(r"^(gpt-5|o1|o3|o4)($|[-.])", base_name))
@@ -290,20 +509,14 @@ def build_chat_payload(model, messages, max_tokens, temperature):
     return payload
 
 
-def call_chat_api(base_url, api_key, model, messages, max_tokens, temperature=0.3, timeout=None):
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
+def _call_openai_protocol(url, headers, model, messages, max_tokens, temperature, timeout):
     payload = build_chat_payload(model, messages, max_tokens, temperature)
-    effective_timeout = CRITIC_TIMEOUT_SECONDS if timeout is None else max(1.0, float(timeout))
-
     req = urllib.request.Request(
-        f"{base_url}/chat/completions",
+        url,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = json.loads(resp.read().decode("utf-8"))
         choices = body.get("choices") if isinstance(body, dict) else None
         if not choices or not isinstance(choices, list):
@@ -313,6 +526,209 @@ def call_chat_api(base_url, api_key, model, messages, max_tokens, temperature=0.
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Missing or empty message content in chat completion response")
         return content
+
+
+def _call_anthropic_protocol(base_url, api_key, model, messages, max_tokens, temperature, timeout):
+    system_parts = []
+    chat_messages = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "system":
+            if content:
+                system_parts.append(content)
+        else:
+            chat_messages.append({"role": role, "content": content})
+
+    if not chat_messages:
+        chat_messages = [{"role": "user", "content": ""}]
+
+    payload = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "messages": chat_messages,
+    }
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+
+    headers = {
+        "Content-Type": "application/json",
+        "anthropic-version": os.environ.get("ANTHROPIC_VERSION", "2023-06-01"),
+    }
+    if api_key:
+        headers["x-api-key"] = api_key
+
+    clean_base = base_url.rstrip("/")
+    url = clean_base if clean_base.endswith("/messages") else f"{clean_base}/messages"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        blocks = body.get("content") if isinstance(body, dict) else None
+        if not blocks or not isinstance(blocks, list):
+            raise ValueError("Missing 'content' in Anthropic response")
+        text = "\n".join(
+            b.get("text", "")
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        ).strip()
+        if not text:
+            raise ValueError("Missing or empty text in Anthropic response")
+        return text
+
+
+def _call_gemini_protocol(base_url, api_key, model, messages, max_tokens, temperature, timeout):
+    system_parts = []
+    contents = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "system":
+            if content:
+                system_parts.append({"text": content})
+        else:
+            gemini_role = "model" if role == "assistant" else "user"
+            contents.append({"role": gemini_role, "parts": [{"text": content}]})
+
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": ""}]}]
+
+    payload = {
+        "contents": contents,
+        "generationConfig": {
+            "maxOutputTokens": max_tokens,
+            "temperature": temperature,
+        },
+    }
+    if system_parts:
+        payload["systemInstruction"] = {"parts": system_parts}
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["x-goog-api-key"] = api_key
+
+    model_id = model[7:] if model.startswith("models/") else model
+    encoded_model = urllib.parse.quote(model_id, safe="")
+    url = f"{base_url.rstrip('/')}/models/{encoded_model}:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        candidates = body.get("candidates") if isinstance(body, dict) else None
+        if not candidates or not isinstance(candidates, list):
+            raise ValueError("Missing 'candidates' in Gemini response")
+        content_obj = candidates[0].get("content") if isinstance(candidates[0], dict) else None
+        parts = content_obj.get("parts") if isinstance(content_obj, dict) else None
+        if not parts or not isinstance(parts, list):
+            raise ValueError("Missing 'parts' in Gemini response")
+        text = "\n".join(
+            p.get("text", "")
+            for p in parts
+            if isinstance(p, dict) and isinstance(p.get("text"), str)
+        ).strip()
+        if not text:
+            raise ValueError("Missing or empty text in Gemini response")
+        return text
+
+
+def call_chat_api(
+    base_url,
+    api_key,
+    model,
+    messages,
+    max_tokens,
+    temperature=0.3,
+    timeout=None,
+    provider=None,
+):
+    effective_timeout = CRITIC_TIMEOUT_SECONDS if timeout is None else max(1.0, float(timeout))
+    resolved_provider = detect_provider(provider=provider or "", base_url=base_url, model=model)
+    protocol = PROVIDER_PRESETS.get(resolved_provider, PROVIDER_PRESETS["openai-compatible"])["protocol"]
+
+    if protocol == "anthropic":
+        return _call_anthropic_protocol(
+            base_url, api_key, model, messages, max_tokens, temperature, effective_timeout
+        )
+    if protocol == "gemini":
+        return _call_gemini_protocol(
+            base_url, api_key, model, messages, max_tokens, temperature, effective_timeout
+        )
+    if protocol == "azure":
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["api-key"] = api_key
+        clean_base = base_url.rstrip("/")
+        api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-10-21")
+        if "/chat/completions" in clean_base:
+            url = clean_base if "api-version=" in clean_base else f"{clean_base}?api-version={api_version}"
+        else:
+            deployment = urllib.parse.quote(model, safe="")
+            url = f"{clean_base}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+        return _call_openai_protocol(
+            url, headers, model, messages, max_tokens, temperature, effective_timeout
+        )
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    clean_base = base_url.rstrip("/")
+    url = clean_base if clean_base.endswith("/chat/completions") else f"{clean_base}/chat/completions"
+    return _call_openai_protocol(
+        url, headers, model, messages, max_tokens, temperature, effective_timeout
+    )
+
+
+def parse_hook_payload(payload):
+    if not isinstance(payload, dict):
+        return {"skip": False, "cwd": "", "prompt": "", "output": "", "transcript_path": ""}
+
+    loop_count = payload.get("loop_count")
+    skip = bool(payload.get("stop_hook_active")) or (
+        isinstance(loop_count, int) and not isinstance(loop_count, bool) and loop_count >= 1
+    )
+
+    cwd = payload.get("cwd") or ""
+    if not cwd:
+        roots = payload.get("workspace_roots")
+        if isinstance(roots, list) and roots and isinstance(roots[0], str):
+            cwd = roots[0]
+    if not cwd:
+        cwd = payload.get("workspace") or payload.get("project_dir") or ""
+
+    prompt = payload.get("prompt") or payload.get("user_prompt") or ""
+    if not isinstance(prompt, str):
+        prompt = ""
+
+    output = (
+        payload.get("prompt_response")
+        or payload.get("response")
+        or payload.get("last_assistant_message")
+        or payload.get("summary")
+        or ""
+    )
+    if not output and isinstance(payload.get("tool_info"), dict):
+        output = payload["tool_info"].get("response") or ""
+    if not isinstance(output, str):
+        output = ""
+
+    transcript_path = payload.get("transcript_path") or ""
+    if not isinstance(transcript_path, str):
+        transcript_path = ""
+
+    return {
+        "skip": skip,
+        "cwd": cwd.strip() if isinstance(cwd, str) else "",
+        "prompt": prompt.strip(),
+        "output": output.strip(),
+        "transcript_path": transcript_path,
+    }
 
 
 def extract_last_turn(transcript_path):
@@ -465,15 +881,22 @@ def build_critic_prompt(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LLM-as-a-Critic for coding agents")
-    parser.add_argument("--prompt", default="", help="User task description (Antigravity CLI mode)")
+    parser = argparse.ArgumentParser(description="Universal LLM-as-a-Critic gate for coding agents")
+    parser.add_argument("--prompt", default="", help="User task description (CLI mode)")
     parser.add_argument("--summary", default="", help="Agent summary of changes")
+    parser.add_argument("--cwd", default="", help="Target workspace/repository directory")
     parser.add_argument("--mode", default=CRITIC_MODE, choices=["direct", "rival"])
     parser.add_argument("--persona", default=CRITIC_PERSONA)
+    parser.add_argument("--provider", "--judge-provider", dest="judge_provider", default="", help="Judge AI provider (openai, anthropic, gemini, openrouter, deepseek, groq, xai, mistral, together, azure, ollama, lmstudio)")
+    parser.add_argument("--model", "--judge-model", dest="judge_model", default="", help="Judge model name")
+    parser.add_argument("--base-url", "--judge-base-url", dest="judge_base_url", default="", help="Judge API base URL")
+    parser.add_argument("--rival-provider", default="", help="Rival AI provider (used in rival mode)")
+    parser.add_argument("--rival-model", default="", help="Rival model name (used in rival mode)")
+    parser.add_argument("--rival-base-url", default="", help="Rival API base URL (used in rival mode)")
     parser.add_argument("--force", action="store_true", help="Bypass minimum changed-lines gate")
     args = parser.parse_args()
 
-    # Support both Antigravity CLI flags and stdin hook JSON
+    # Support CLI flags and stdin hook JSON from coding agents
     stdin_payload = {}
     if not sys.stdin.isatty():
         try:
@@ -485,21 +908,31 @@ def main():
         except (OSError, json.JSONDecodeError, ValueError):
             stdin_payload = {}
 
-    if stdin_payload.get("stop_hook_active"):
+    hook = parse_hook_payload(stdin_payload)
+    if hook["skip"]:
         sys.exit(0)
 
-    is_local_judge = is_local_url(JUDGE_BASE_URL)
-    if not JUDGE_API_KEY and not is_local_judge:
-        print("PASS (skipped: no JUDGE_API_KEY configured)")
+    judge_cfg = resolve_endpoint_config(
+        role="judge",
+        cli_provider=args.judge_provider,
+        cli_model=args.judge_model,
+        cli_base_url=args.judge_base_url,
+    )
+    is_local_judge = is_local_url(judge_cfg["base_url"])
+    if not judge_cfg["base_url"] or (not judge_cfg["api_key"] and not is_local_judge):
+        print("PASS (skipped: no API key configured for critic provider)")
         sys.exit(0)
 
-    if args.prompt:
-        user_prompt = args.prompt.strip()
-        agent_output = args.summary.strip()
-    else:
-        user_prompt, agent_output = extract_last_turn(stdin_payload.get("transcript_path"))
+    user_prompt = args.prompt.strip() or hook["prompt"]
+    agent_output = args.summary.strip() or hook["output"]
+    if (not user_prompt or not agent_output) and hook["transcript_path"]:
+        t_prompt, t_output = extract_last_turn(hook["transcript_path"])
+        if not user_prompt:
+            user_prompt = t_prompt
+        if not agent_output:
+            agent_output = t_output
 
-    cwd = stdin_payload.get("cwd") or os.getcwd()
+    cwd = args.cwd or hook["cwd"] or os.getcwd()
     repo_tree, git_diff, modified_files, changed_lines = collect_repo_context(cwd)
 
     has_workspace_changes = bool(git_diff or modified_files or changed_lines > 0)
@@ -529,12 +962,18 @@ RELEVANT / MODIFIED FILES IN WORKSPACE:
 {modified_files or "(none)"}"""
 
     rival_section = ""
-    header_label = f"[{badge} | mode={args.mode} | judge={JUDGE_MODEL}]"
+    header_label = f"[{badge} | mode={args.mode} | judge={judge_cfg['model']}]"
     deadline = time.monotonic() + CRITIC_TIMEOUT_SECONDS
 
     if args.mode == "rival":
-        is_local_rival = is_local_url(RIVAL_BASE_URL)
-        if RIVAL_API_KEY or is_local_rival:
+        rival_cfg = resolve_endpoint_config(
+            role="rival",
+            cli_provider=args.rival_provider,
+            cli_model=args.rival_model,
+            cli_base_url=args.rival_base_url,
+        )
+        is_local_rival = is_local_url(rival_cfg["base_url"])
+        if rival_cfg["base_url"] and (rival_cfg["api_key"] or is_local_rival):
             baseline_files = collect_head_baseline_files(cwd)
             rival_context_block = f"""REPOSITORY FILE TREE:
 {repo_tree or "(not a git repo)"}
@@ -544,9 +983,9 @@ RELEVANT BASELINE FILES (HEAD):
             rival_timeout = max(1.0, (deadline - time.monotonic()) / 2.0)
             try:
                 rival_output = call_chat_api(
-                    base_url=RIVAL_BASE_URL,
-                    api_key=RIVAL_API_KEY,
-                    model=RIVAL_MODEL,
+                    base_url=rival_cfg["base_url"],
+                    api_key=rival_cfg["api_key"],
+                    model=rival_cfg["model"],
                     messages=[
                         {
                             "role": "system",
@@ -564,9 +1003,10 @@ RELEVANT BASELINE FILES (HEAD):
                     max_tokens=RIVAL_MAX_TOKENS,
                     temperature=0.2,
                     timeout=rival_timeout,
+                    provider=rival_cfg["provider"],
                 )
                 rival_section = f"\n{RIVAL_NAME}'S APPROACH:\n{rival_output}\n"
-                header_label = f"[{badge} vs {RIVAL_NAME} ({RIVAL_MODEL})]"
+                header_label = f"[{badge} vs {RIVAL_NAME} ({rival_cfg['model']})]"
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError):
                 rival_section = ""
 
@@ -588,13 +1028,14 @@ RELEVANT BASELINE FILES (HEAD):
 
     try:
         verdict = call_chat_api(
-            base_url=JUDGE_BASE_URL,
-            api_key=JUDGE_API_KEY,
-            model=JUDGE_MODEL,
+            base_url=judge_cfg["base_url"],
+            api_key=judge_cfg["api_key"],
+            model=judge_cfg["model"],
             messages=critic_messages,
             max_tokens=JUDGE_MAX_TOKENS,
             temperature=preset["temperature"],
             timeout=judge_timeout,
+            provider=judge_cfg["provider"],
         ).strip()
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"PASS (skipped: critic API error: {exc})")

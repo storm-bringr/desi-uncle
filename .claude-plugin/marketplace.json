@@ -7,7 +7,7 @@
     {
       "name": "desi-uncle",
       "source": "./",
-      "description": "Pre-completion LLM-as-a-Critic hook and CLI for Claude Code and Antigravity."
+      "description": "Universal pre-completion LLM-as-a-Critic hook and CLI for all major coding agents and AI providers."
     }
   ]
 }

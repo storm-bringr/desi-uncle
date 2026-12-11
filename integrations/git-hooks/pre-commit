@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+# Universal Git pre-commit hook for Desi Uncle (works with Aider, OpenCode,
+# any coding agent, or human commits).
+#
+# Install in any repository:
+#   cp /path/to/desi-uncle/integrations/git-hooks/pre-commit .git/hooks/pre-commit
+#   chmod +x .git/hooks/pre-commit
+#
+# Set DESI_UNCLE_SCRIPT if llm_critic.py lives outside this repository.
+
+CRITIC_SCRIPT="${DESI_UNCLE_SCRIPT:-./scripts/llm_critic.py}"
+
+if [ ! -f "$CRITIC_SCRIPT" ]; then
+  exit 0
+fi
+
+python3 "$CRITIC_SCRIPT" --cwd "$(git rev-parse --show-toplevel)"
+status=$?
+
+if [ "$status" -eq 2 ]; then
+  echo "Commit blocked by Desi Uncle critic. Fix the findings above or use --no-verify to bypass." >&2
+  exit 1
+fi
+
+exit 0

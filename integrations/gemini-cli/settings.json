@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "desi-uncle-critic",
+            "type": "command",
+            "command": "python3 /path/to/desi-uncle/scripts/llm_critic.py",
+            "timeout": 60000
+          }
+        ]
+      }
+    ]
+  }
+}

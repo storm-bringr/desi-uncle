@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "post_cascade_response": [
+      {
+        "command": "python3 /path/to/desi-uncle/scripts/llm_critic.py",
+        "show_output": true
+      }
+    ]
+  }
+}

@@ -441,6 +441,283 @@ class TestLLMCritic(unittest.TestCase):
             self.assertEqual(cm.exception.code, 0)
         mock_api.assert_not_called()
 
+    # --- Multi-provider adapters (Anthropic, Gemini, Azure, OpenAI-compatible, auto-detect) ---
+    def test_provider_anthropic_request_and_response(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            resp = MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps({
+                "content": [{"type": "text", "text": "REVISE: Missing null check"}]
+            }).encode("utf-8")
+            return resp
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = llm_critic.call_chat_api(
+                base_url="https://api.anthropic.com/v1",
+                api_key="sk-ant-test",
+                model="claude-sonnet-4-5",
+                messages=[
+                    {"role": "system", "content": "Be strict."},
+                    {"role": "user", "content": "Audit this diff."},
+                ],
+                max_tokens=500,
+                temperature=0.2,
+                timeout=20,
+                provider="anthropic",
+            )
+
+        self.assertEqual(out, "REVISE: Missing null check")
+        self.assertEqual(captured["url"], "https://api.anthropic.com/v1/messages")
+        self.assertEqual(captured["headers"]["x-api-key"], "sk-ant-test")
+        self.assertIn("anthropic-version", captured["headers"])
+        self.assertNotIn("authorization", captured["headers"])
+        self.assertEqual(captured["body"]["system"], "Be strict.")
+        self.assertEqual(captured["body"]["messages"], [{"role": "user", "content": "Audit this diff."}])
+        self.assertEqual(captured["body"]["max_tokens"], 500)
+
+    def test_provider_gemini_native_request_and_response(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            resp = MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "PASS"}]}}]
+            }).encode("utf-8")
+            return resp
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = llm_critic.call_chat_api(
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                api_key="gem-key-123",
+                model="gemini-2.5-pro",
+                messages=[
+                    {"role": "system", "content": "Audit rules"},
+                    {"role": "user", "content": "Check code"},
+                ],
+                max_tokens=600,
+                temperature=0.3,
+                timeout=20,
+                provider="gemini",
+            )
+
+        self.assertEqual(out, "PASS")
+        self.assertEqual(
+            captured["url"],
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+        )
+        self.assertEqual(captured["headers"]["x-goog-api-key"], "gem-key-123")
+        self.assertEqual(captured["body"]["systemInstruction"]["parts"][0]["text"], "Audit rules")
+        self.assertEqual(captured["body"]["contents"][0]["parts"][0]["text"], "Check code")
+        self.assertEqual(captured["body"]["generationConfig"]["maxOutputTokens"], 600)
+
+    def test_provider_azure_openai_request_and_response(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            resp = MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps({
+                "choices": [{"message": {"content": "PASS"}}]
+            }).encode("utf-8")
+            return resp
+
+        with patch.dict(os.environ, {"AZURE_OPENAI_API_VERSION": "2024-10-21"}), \
+             patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = llm_critic.call_chat_api(
+                base_url="https://my-org.openai.azure.com",
+                api_key="az-key",
+                model="gpt-4o-deploy",
+                messages=[{"role": "user", "content": "Check"}],
+                max_tokens=400,
+                temperature=0.2,
+                timeout=20,
+                provider="azure",
+            )
+
+        self.assertEqual(out, "PASS")
+        self.assertEqual(
+            captured["url"],
+            "https://my-org.openai.azure.com/openai/deployments/gpt-4o-deploy/chat/completions?api-version=2024-10-21",
+        )
+        self.assertEqual(captured["headers"]["api-key"], "az-key")
+        self.assertNotIn("authorization", captured["headers"])
+
+    def test_provider_auto_detection_from_url_model_and_env(self):
+        self.assertEqual(llm_critic.detect_provider(base_url="https://api.anthropic.com/v1"), "anthropic")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://generativelanguage.googleapis.com/v1beta"), "gemini")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://generativelanguage.googleapis.com/v1beta/openai"), "openai")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://corp.openai.azure.com"), "azure")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://openrouter.ai/api/v1"), "openrouter")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://api.deepseek.com/v1"), "deepseek")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://api.groq.com/openai/v1"), "groq")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://api.x.ai/v1"), "xai")
+        self.assertEqual(llm_critic.detect_provider(base_url="https://api.mistral.ai/v1"), "mistral")
+        self.assertEqual(llm_critic.detect_provider(model="claude-sonnet-4-5"), "anthropic")
+        self.assertEqual(llm_critic.detect_provider(model="gemini-2.5-pro"), "gemini")
+        self.assertEqual(llm_critic.detect_provider(model="deepseek-reasoner"), "deepseek")
+        self.assertEqual(llm_critic.detect_provider(model="grok-3"), "xai")
+
+        # Zero-config resolution when only ANTHROPIC_API_KEY is exported
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-env"}, clear=True), \
+             patch.object(llm_critic, "JUDGE_PROVIDER", ""), \
+             patch.object(llm_critic, "JUDGE_BASE_URL", ""), \
+             patch.object(llm_critic, "JUDGE_API_KEY", ""), \
+             patch.object(llm_critic, "JUDGE_MODEL", ""), \
+             patch.object(llm_critic, "RIVAL_PROVIDER", ""), \
+             patch.object(llm_critic, "RIVAL_BASE_URL", ""), \
+             patch.object(llm_critic, "RIVAL_API_KEY", ""), \
+             patch.object(llm_critic, "RIVAL_MODEL", ""):
+            cfg = llm_critic.resolve_endpoint_config("judge")
+            self.assertEqual(cfg["provider"], "anthropic")
+            self.assertEqual(cfg["base_url"], "https://api.anthropic.com/v1")
+            self.assertEqual(cfg["api_key"], "sk-ant-env")
+            self.assertTrue(cfg["model"].startswith("claude-"))
+
+        # Zero-config resolution when only GEMINI_API_KEY is exported
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem-env"}, clear=True), \
+             patch.object(llm_critic, "JUDGE_PROVIDER", ""), \
+             patch.object(llm_critic, "JUDGE_BASE_URL", ""), \
+             patch.object(llm_critic, "JUDGE_API_KEY", ""), \
+             patch.object(llm_critic, "JUDGE_MODEL", ""), \
+             patch.object(llm_critic, "RIVAL_PROVIDER", ""), \
+             patch.object(llm_critic, "RIVAL_BASE_URL", ""), \
+             patch.object(llm_critic, "RIVAL_API_KEY", ""), \
+             patch.object(llm_critic, "RIVAL_MODEL", ""):
+            cfg = llm_critic.resolve_endpoint_config("judge")
+            self.assertEqual(cfg["provider"], "gemini")
+            self.assertEqual(cfg["base_url"], "https://generativelanguage.googleapis.com/v1beta")
+            self.assertEqual(cfg["api_key"], "gem-env")
+            self.assertTrue(cfg["model"].startswith("gemini-"))
+
+    # --- Universal multi-agent hook & CLI adapters (Cursor, Gemini CLI, Windsurf, Codex/generic) ---
+    @patch("llm_critic.call_chat_api", return_value="PASS")
+    def test_agent_hook_cursor_workspace_roots_and_loop_count_guard(self, mock_api):
+        # loop_count >= 1 should exit 0 without calling API
+        loop_payload = json.dumps({"workspace_roots": ["/tmp/cursor-proj"], "loop_count": 1})
+        with patch.object(llm_critic, "JUDGE_API_KEY", "test-key"), \
+             patch.object(sys, "stdin", io.StringIO(loop_payload)), \
+             patch.object(sys, "argv", ["llm_critic.py"]):
+            with self.assertRaises(SystemExit) as cm:
+                llm_critic.main()
+            self.assertEqual(cm.exception.code, 0)
+        mock_api.assert_not_called()
+
+        # loop_count == 0 should use workspace_roots[0] as cwd
+        seen_cwd = {}
+
+        def fake_collect(cwd):
+            seen_cwd["cwd"] = cwd
+            return ("app.py", "+x = 1", "--- FILE: app.py ---\nx = 1", 15)
+
+        first_payload = json.dumps({
+            "workspace_roots": ["/tmp/cursor-proj"],
+            "loop_count": 0,
+            "prompt": "Fix race condition",
+        })
+        with patch.object(llm_critic, "JUDGE_API_KEY", "test-key"), \
+             patch.object(llm_critic, "collect_repo_context", side_effect=fake_collect), \
+             patch.object(sys, "stdin", io.StringIO(first_payload)), \
+             patch.object(sys, "argv", ["llm_critic.py"]):
+            with self.assertRaises(SystemExit) as cm:
+                llm_critic.main()
+            self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(seen_cwd["cwd"], "/tmp/cursor-proj")
+        mock_api.assert_called_once()
+
+    @patch("llm_critic.collect_repo_context", return_value=("cache.py", "+class LRU: pass", "--- FILE: cache.py ---\nclass LRU: pass", 20))
+    def test_agent_hook_gemini_cli_after_agent_payload(self, _mock_ctx):
+        captured = {}
+
+        def fake_api(**kwargs):
+            captured["user"] = kwargs["messages"][-1]["content"]
+            return "PASS"
+
+        payload = json.dumps({
+            "prompt": "Add LRU cache",
+            "prompt_response": "Implemented LRU cache in cache.py",
+            "cwd": "/tmp/gemini-proj",
+            "stop_hook_active": False,
+        })
+        with patch.object(llm_critic, "JUDGE_API_KEY", "test-key"), \
+             patch.object(llm_critic, "call_chat_api", side_effect=fake_api), \
+             patch.object(sys, "stdin", io.StringIO(payload)), \
+             patch.object(sys, "argv", ["llm_critic.py"]):
+            with self.assertRaises(SystemExit) as cm:
+                llm_critic.main()
+            self.assertEqual(cm.exception.code, 0)
+
+        self.assertIn("Add LRU cache", captured["user"])
+        self.assertIn("Implemented LRU cache in cache.py", captured["user"])
+
+    @patch("llm_critic.collect_repo_context", return_value=("router.ts", "+export const r = 1;", "--- FILE: router.ts ---\nexport const r = 1;", 15))
+    def test_agent_hook_windsurf_post_cascade_response_payload(self, _mock_ctx):
+        captured = {}
+
+        def fake_api(**kwargs):
+            captured["user"] = kwargs["messages"][-1]["content"]
+            return "PASS"
+
+        payload = json.dumps({
+            "agent_action_name": "post_cascade_response",
+            "tool_info": {"response": "Refactored Express router"},
+            "cwd": "/tmp/windsurf-proj",
+        })
+        with patch.object(llm_critic, "JUDGE_API_KEY", "test-key"), \
+             patch.object(llm_critic, "call_chat_api", side_effect=fake_api), \
+             patch.object(sys, "stdin", io.StringIO(payload)), \
+             patch.object(sys, "argv", ["llm_critic.py"]):
+            with self.assertRaises(SystemExit) as cm:
+                llm_critic.main()
+            self.assertEqual(cm.exception.code, 0)
+
+        self.assertIn("Refactored Express router", captured["user"])
+
+    def test_cli_provider_model_and_cwd_flags_override_config(self):
+        captured = {}
+
+        def fake_collect(cwd):
+            captured["cwd"] = cwd
+            return ("main.py", "+x = 1", "--- FILE: main.py ---\nx = 1", 20)
+
+        def fake_api(**kwargs):
+            captured["provider"] = kwargs["provider"]
+            captured["model"] = kwargs["model"]
+            captured["base_url"] = kwargs["base_url"]
+            return "PASS"
+
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-cli"}, clear=True), \
+             patch.object(llm_critic, "JUDGE_API_KEY", ""), \
+             patch.object(llm_critic, "JUDGE_BASE_URL", ""), \
+             patch.object(llm_critic, "JUDGE_MODEL", ""), \
+             patch.object(llm_critic, "JUDGE_PROVIDER", ""), \
+             patch.object(llm_critic, "collect_repo_context", side_effect=fake_collect), \
+             patch.object(llm_critic, "call_chat_api", side_effect=fake_api), \
+             patch.object(sys, "stdin", io.StringIO("")), \
+             patch.object(sys, "argv", [
+                 "llm_critic.py",
+                 "--provider", "anthropic",
+                 "--model", "claude-opus-4-5",
+                 "--cwd", "/tmp/custom-repo",
+                 "--prompt", "Audit auth",
+             ]):
+            with self.assertRaises(SystemExit) as cm:
+                llm_critic.main()
+            self.assertEqual(cm.exception.code, 0)
+
+        self.assertEqual(captured["cwd"], "/tmp/custom-repo")
+        self.assertEqual(captured["provider"], "anthropic")
+        self.assertEqual(captured["model"], "claude-opus-4-5")
+        self.assertEqual(captured["base_url"], "https://api.anthropic.com/v1")
+
 
 if __name__ == "__main__":
     unittest.main()
