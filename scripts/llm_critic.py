@@ -11,14 +11,111 @@ import urllib.parse
 import urllib.request
 
 
-def env_int(name, default):
-    raw = os.environ.get(name)
-    if raw is None:
+def env_int(name, default, env=None):
+    source = os.environ if env is None else env
+    raw = source.get(name)
+    if raw is None or raw == "":
         return default
     try:
         return int(raw)
     except ValueError:
         return default
+
+
+_DOTENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+_DOUBLE_QUOTE_ESCAPES = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    '"': '"',
+    "\\": "\\",
+}
+
+
+def parse_dotenv(text):
+    values = {}
+    if not text:
+        return values
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _DOTENV_LINE_RE.match(raw_line)
+        if not match:
+            continue
+        key, rest = match.group(1), match.group(2).strip()
+        if not rest:
+            values[key] = ""
+            continue
+
+        quote = rest[0]
+        if quote == '"':
+            chars = []
+            i = 1
+            while i < len(rest):
+                ch = rest[i]
+                if ch == "\\" and i + 1 < len(rest):
+                    nxt = rest[i + 1]
+                    chars.append(_DOUBLE_QUOTE_ESCAPES.get(nxt, "\\" + nxt))
+                    i += 2
+                    continue
+                if ch == '"':
+                    break
+                chars.append(ch)
+                i += 1
+            values[key] = "".join(chars)
+        elif quote == "'":
+            end_idx = rest.find("'", 1)
+            values[key] = rest[1:end_idx] if end_idx != -1 else rest[1:]
+        else:
+            val = re.split(r"\s+#", rest, maxsplit=1)[0].strip()
+            values[key] = val
+
+    return values
+
+
+def _read_dotenv_file(path):
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return parse_dotenv(f.read())
+    except OSError:
+        return {}
+
+
+def load_dotenv_file(path):
+    return _read_dotenv_file(path)
+
+
+def load_dotenv_env(cwd="", env_file="", base_env=None, repo_root=None):
+    merged = dict(os.environ if base_env is None else base_env)
+    default_root = (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if repo_root is None
+        else repo_root
+    )
+
+    candidates = []
+    if env_file:
+        candidates.append(env_file)
+    if cwd:
+        candidates.append(os.path.join(cwd, ".env"))
+    if default_root:
+        candidates.append(os.path.join(default_root, ".env"))
+
+    seen = set()
+    for path in candidates:
+        abs_path = os.path.abspath(path)
+        if abs_path in seen:
+            continue
+        seen.add(abs_path)
+        for key, value in load_dotenv_file(abs_path).items():
+            if not merged.get(key):
+                merged[key] = value
+
+    return merged
 
 
 # --- Provider Presets (Zero-Dependency Stdlib Adapters) ---
@@ -388,7 +485,8 @@ def normalize_provider_name(provider):
     return PROVIDER_ALIASES.get(key, key)
 
 
-def detect_provider(provider="", base_url="", model="", allow_env_fallback=False):
+def detect_provider(provider="", base_url="", model="", allow_env_fallback=False, env=None):
+    source = os.environ if env is None else env
     explicit = normalize_provider_name(provider)
     if explicit:
         return explicit
@@ -441,23 +539,34 @@ def detect_provider(provider="", base_url="", model="", allow_env_fallback=False
     if allow_env_fallback:
         for candidate in PROVIDER_ENV_DETECTION_ORDER:
             for env_key in PROVIDER_PRESETS[candidate]["env_keys"]:
-                if os.environ.get(env_key):
+                if source.get(env_key):
                     return candidate
 
     return "openai"
 
 
-def resolve_endpoint_config(role="judge", cli_provider="", cli_model="", cli_base_url=""):
+def resolve_endpoint_config(role="judge", cli_provider="", cli_model="", cli_base_url="", env=None):
+    source = os.environ if env is None else env
+    env_rival_provider = source.get("RIVAL_PROVIDER", "").strip().lower()
+    env_rival_base_url = source.get("RIVAL_BASE_URL", "").rstrip("/")
+    env_rival_model = source.get("RIVAL_MODEL", "")
+    env_rival_api_key = source.get("RIVAL_API_KEY", "")
+
+    env_judge_provider = source.get("JUDGE_PROVIDER", "").strip().lower()
+    env_judge_base_url = source.get("JUDGE_BASE_URL", "").rstrip("/")
+    env_judge_model = source.get("JUDGE_MODEL", "")
+    env_judge_api_key = source.get("JUDGE_API_KEY", "")
+
     if role == "rival":
-        raw_provider = cli_provider or RIVAL_PROVIDER
-        raw_base_url = (cli_base_url or RIVAL_BASE_URL).rstrip("/")
-        raw_model = cli_model or RIVAL_MODEL
-        raw_api_key = RIVAL_API_KEY
+        raw_provider = cli_provider or RIVAL_PROVIDER or env_rival_provider
+        raw_base_url = (cli_base_url or RIVAL_BASE_URL or env_rival_base_url).rstrip("/")
+        raw_model = cli_model or RIVAL_MODEL or env_rival_model
+        raw_api_key = RIVAL_API_KEY or env_rival_api_key
     else:
-        raw_provider = cli_provider or JUDGE_PROVIDER or RIVAL_PROVIDER
-        raw_base_url = (cli_base_url or JUDGE_BASE_URL or RIVAL_BASE_URL).rstrip("/")
-        raw_model = cli_model or JUDGE_MODEL or RIVAL_MODEL
-        raw_api_key = JUDGE_API_KEY or RIVAL_API_KEY
+        raw_provider = cli_provider or JUDGE_PROVIDER or env_judge_provider or RIVAL_PROVIDER or env_rival_provider
+        raw_base_url = (cli_base_url or JUDGE_BASE_URL or env_judge_base_url or RIVAL_BASE_URL or env_rival_base_url).rstrip("/")
+        raw_model = cli_model or JUDGE_MODEL or env_judge_model or RIVAL_MODEL or env_rival_model
+        raw_api_key = JUDGE_API_KEY or env_judge_api_key or RIVAL_API_KEY or env_rival_api_key
 
     allow_env_fallback = not any([raw_provider, raw_base_url, raw_model, raw_api_key])
     provider = detect_provider(
@@ -465,19 +574,20 @@ def resolve_endpoint_config(role="judge", cli_provider="", cli_model="", cli_bas
         base_url=raw_base_url,
         model=raw_model,
         allow_env_fallback=allow_env_fallback,
+        env=source,
     )
     preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["openai-compatible"])
 
     base_url = raw_base_url or preset["base_url"]
     if provider == "azure" and not base_url:
-        base_url = os.environ.get("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
+        base_url = source.get("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
 
     model = raw_model or preset["default_model"]
 
     api_key = raw_api_key
     if not api_key:
         for env_key in preset["env_keys"]:
-            val = os.environ.get(env_key, "")
+            val = source.get(env_key, "")
             if val:
                 api_key = val
                 break
@@ -528,7 +638,8 @@ def _call_openai_protocol(url, headers, model, messages, max_tokens, temperature
         return content
 
 
-def _call_anthropic_protocol(base_url, api_key, model, messages, max_tokens, temperature, timeout):
+def _call_anthropic_protocol(base_url, api_key, model, messages, max_tokens, temperature, timeout, env=None):
+    source = os.environ if env is None else env
     system_parts = []
     chat_messages = []
     for msg in messages:
@@ -554,7 +665,7 @@ def _call_anthropic_protocol(base_url, api_key, model, messages, max_tokens, tem
 
     headers = {
         "Content-Type": "application/json",
-        "anthropic-version": os.environ.get("ANTHROPIC_VERSION", "2023-06-01"),
+        "anthropic-version": source.get("ANTHROPIC_VERSION", "2023-06-01"),
     }
     if api_key:
         headers["x-api-key"] = api_key
@@ -647,14 +758,16 @@ def call_chat_api(
     temperature=0.3,
     timeout=None,
     provider=None,
+    env=None,
 ):
+    source = os.environ if env is None else env
     effective_timeout = CRITIC_TIMEOUT_SECONDS if timeout is None else max(1.0, float(timeout))
-    resolved_provider = detect_provider(provider=provider or "", base_url=base_url, model=model)
+    resolved_provider = detect_provider(provider=provider or "", base_url=base_url, model=model, env=source)
     protocol = PROVIDER_PRESETS.get(resolved_provider, PROVIDER_PRESETS["openai-compatible"])["protocol"]
 
     if protocol == "anthropic":
         return _call_anthropic_protocol(
-            base_url, api_key, model, messages, max_tokens, temperature, effective_timeout
+            base_url, api_key, model, messages, max_tokens, temperature, effective_timeout, env=source
         )
     if protocol == "gemini":
         return _call_gemini_protocol(
@@ -665,7 +778,7 @@ def call_chat_api(
         if api_key:
             headers["api-key"] = api_key
         clean_base = base_url.rstrip("/")
-        api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-10-21")
+        api_version = source.get("AZURE_OPENAI_API_VERSION", "2024-10-21")
         if "/chat/completions" in clean_base:
             url = clean_base if "api-version=" in clean_base else f"{clean_base}?api-version={api_version}"
         else:
@@ -812,22 +925,24 @@ def build_critic_messages(
     agent_output,
     rival_section,
     has_rival,
+    rival_name=None,
 ):
+    effective_rival_name = rival_name or RIVAL_NAME
     if has_rival:
         comparison_instruction = (
-            f"Compare the agent's diff and summary against {RIVAL_NAME}'s approach below."
+            f"Compare the agent's diff and summary against {effective_rival_name}'s approach below."
         )
     elif persona_key == "desi-uncle":
         comparison_instruction = (
             f"Audit the agent's diff and summary directly, comparing their standards "
-            f"to what {RIVAL_NAME} would have written."
+            f"to what {effective_rival_name} would have written."
         )
     else:
         comparison_instruction = (
             "Audit the agent's diff and summary directly against the user request and repository context."
         )
 
-    style_rules = preset["style_rules"].format(rival_name=RIVAL_NAME)
+    style_rules = preset["style_rules"].format(rival_name=effective_rival_name)
 
     system_content = f"""{preset["role_intro"]}
 {comparison_instruction}
@@ -885,8 +1000,9 @@ def main():
     parser.add_argument("--prompt", default="", help="User task description (CLI mode)")
     parser.add_argument("--summary", default="", help="Agent summary of changes")
     parser.add_argument("--cwd", default="", help="Target workspace/repository directory")
-    parser.add_argument("--mode", default=CRITIC_MODE, choices=["direct", "rival"])
-    parser.add_argument("--persona", default=CRITIC_PERSONA)
+    parser.add_argument("--env-file", default="", help="Optional path to a .env file")
+    parser.add_argument("--mode", default=None, choices=["direct", "rival"])
+    parser.add_argument("--persona", default=None)
     parser.add_argument("--provider", "--judge-provider", dest="judge_provider", default="", help="Judge AI provider (openai, anthropic, gemini, openrouter, deepseek, groq, xai, mistral, together, azure, ollama, lmstudio)")
     parser.add_argument("--model", "--judge-model", dest="judge_model", default="", help="Judge model name")
     parser.add_argument("--base-url", "--judge-base-url", dest="judge_base_url", default="", help="Judge API base URL")
@@ -912,11 +1028,25 @@ def main():
     if hook["skip"]:
         sys.exit(0)
 
+    cwd = args.cwd or hook["cwd"] or os.getcwd()
+    env = load_dotenv_env(cwd=cwd, env_file=args.env_file)
+
+    mode = args.mode or env.get("CRITIC_MODE", CRITIC_MODE).strip().lower()
+    if mode not in ("direct", "rival"):
+        mode = "direct"
+    persona_key = (args.persona or env.get("CRITIC_PERSONA", CRITIC_PERSONA)).strip().lower()
+    min_changed_lines = env_int("MIN_CHANGED_LINES", MIN_CHANGED_LINES, env=env)
+    rival_max_tokens = env_int("RIVAL_MAX_TOKENS", RIVAL_MAX_TOKENS, env=env)
+    judge_max_tokens = env_int("JUDGE_MAX_TOKENS", JUDGE_MAX_TOKENS, env=env)
+    timeout_seconds = max(5, env_int("CRITIC_TIMEOUT_SECONDS", CRITIC_TIMEOUT_SECONDS, env=env))
+    rival_name = env.get("RIVAL_NAME", RIVAL_NAME) or RIVAL_NAME
+
     judge_cfg = resolve_endpoint_config(
         role="judge",
         cli_provider=args.judge_provider,
         cli_model=args.judge_model,
         cli_base_url=args.judge_base_url,
+        env=env,
     )
     is_local_judge = is_local_url(judge_cfg["base_url"])
     if not judge_cfg["base_url"] or (not judge_cfg["api_key"] and not is_local_judge):
@@ -932,7 +1062,6 @@ def main():
         if not agent_output:
             agent_output = t_output
 
-    cwd = args.cwd or hook["cwd"] or os.getcwd()
     repo_tree, git_diff, modified_files, changed_lines = collect_repo_context(cwd)
 
     has_workspace_changes = bool(git_diff or modified_files or changed_lines > 0)
@@ -947,11 +1076,10 @@ def main():
     forced = args.force or any(kw in prompt_lower for kw in FORCE_KEYWORDS)
     fenced_lines = count_fenced_code_lines(agent_output)
 
-    if not forced and changed_lines < MIN_CHANGED_LINES and fenced_lines < MIN_CHANGED_LINES:
-        print(f"PASS (skipped: {changed_lines} lines changed < threshold {MIN_CHANGED_LINES})")
+    if not forced and changed_lines < min_changed_lines and fenced_lines < min_changed_lines:
+        print(f"PASS (skipped: {changed_lines} lines changed < threshold {min_changed_lines})")
         sys.exit(0)
 
-    persona_key = args.persona.strip().lower()
     preset = PERSONA_PRESETS.get(persona_key, PERSONA_PRESETS["desi-uncle"])
     badge = preset["badge"]
 
@@ -962,15 +1090,16 @@ RELEVANT / MODIFIED FILES IN WORKSPACE:
 {modified_files or "(none)"}"""
 
     rival_section = ""
-    header_label = f"[{badge} | mode={args.mode} | judge={judge_cfg['model']}]"
-    deadline = time.monotonic() + CRITIC_TIMEOUT_SECONDS
+    header_label = f"[{badge} | mode={mode} | judge={judge_cfg['model']}]"
+    deadline = time.monotonic() + timeout_seconds
 
-    if args.mode == "rival":
+    if mode == "rival":
         rival_cfg = resolve_endpoint_config(
             role="rival",
             cli_provider=args.rival_provider,
             cli_model=args.rival_model,
             cli_base_url=args.rival_base_url,
+            env=env,
         )
         is_local_rival = is_local_url(rival_cfg["base_url"])
         if rival_cfg["base_url"] and (rival_cfg["api_key"] or is_local_rival):
@@ -1000,13 +1129,14 @@ RELEVANT BASELINE FILES (HEAD):
                             "content": f"USER REQUEST:\n{user_prompt}\n\n{rival_context_block}",
                         },
                     ],
-                    max_tokens=RIVAL_MAX_TOKENS,
+                    max_tokens=rival_max_tokens,
                     temperature=0.2,
                     timeout=rival_timeout,
                     provider=rival_cfg["provider"],
+                    env=env,
                 )
-                rival_section = f"\n{RIVAL_NAME}'S APPROACH:\n{rival_output}\n"
-                header_label = f"[{badge} vs {RIVAL_NAME} ({rival_cfg['model']})]"
+                rival_section = f"\n{rival_name}'S APPROACH:\n{rival_output}\n"
+                header_label = f"[{badge} vs {rival_name} ({rival_cfg['model']})]"
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError):
                 rival_section = ""
 
@@ -1019,6 +1149,7 @@ RELEVANT BASELINE FILES (HEAD):
         agent_output=agent_output,
         rival_section=rival_section,
         has_rival=bool(rival_section),
+        rival_name=rival_name,
     )
 
     judge_timeout = deadline - time.monotonic()
@@ -1032,10 +1163,11 @@ RELEVANT BASELINE FILES (HEAD):
             api_key=judge_cfg["api_key"],
             model=judge_cfg["model"],
             messages=critic_messages,
-            max_tokens=JUDGE_MAX_TOKENS,
+            max_tokens=judge_max_tokens,
             temperature=preset["temperature"],
             timeout=judge_timeout,
             provider=judge_cfg["provider"],
+            env=env,
         ).strip()
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"PASS (skipped: critic API error: {exc})")

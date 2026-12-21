@@ -13,6 +13,13 @@ import llm_critic
 
 
 class TestLLMCritic(unittest.TestCase):
+    def setUp(self):
+        # Isolate tests from any real .env file present in the developer's workspace.
+        if hasattr(llm_critic, "load_dotenv_file"):
+            p = patch.object(llm_critic, "load_dotenv_file", return_value={})
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_ignored_paths(self):
         self.assertTrue(llm_critic.is_ignored_path("README.md"))
         self.assertTrue(llm_critic.is_ignored_path("package-lock.json"))
@@ -717,6 +724,108 @@ class TestLLMCritic(unittest.TestCase):
         self.assertEqual(captured["provider"], "anthropic")
         self.assertEqual(captured["model"], "claude-opus-4-5")
         self.assertEqual(captured["base_url"], "https://api.anthropic.com/v1")
+
+    # --- .env file support (stdlib-only, fail-open, precedence) ---
+    def test_dotenv_parse_quotes_exports_comments_and_malformed_lines(self):
+        raw = (
+            "# Full-line comment\n"
+            "\n"
+            "OPENAI_API_KEY=sk-plain-123 # inline comment\n"
+            "export ANTHROPIC_API_KEY=\"sk-ant-quoted#not-comment\"\n"
+            "SINGLE='keep # literal \\n'\n"
+            "DOUBLE=\"line1\\nline2\"\n"
+            "MALFORMED_LINE_WITHOUT_EQUALS\n"
+            "123INVALID=nope\n"
+            "EMPTY=\n"
+        )
+        parsed = llm_critic.parse_dotenv(raw)
+        self.assertEqual(parsed["OPENAI_API_KEY"], "sk-plain-123")
+        self.assertEqual(parsed["ANTHROPIC_API_KEY"], "sk-ant-quoted#not-comment")
+        self.assertEqual(parsed["SINGLE"], "keep # literal \\n")
+        self.assertEqual(parsed["DOUBLE"], "line1\nline2")
+        self.assertEqual(parsed["EMPTY"], "")
+        self.assertNotIn("MALFORMED_LINE_WITHOUT_EQUALS", parsed)
+        self.assertNotIn("123INVALID", parsed)
+
+    def test_dotenv_precedence_shell_over_explicit_over_cwd_over_repo_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cwd_dir = os.path.join(tmpdir, "project")
+            repo_dir = os.path.join(tmpdir, "desi-uncle-root")
+            os.makedirs(cwd_dir)
+            os.makedirs(repo_dir)
+            explicit_env = os.path.join(tmpdir, "custom.env")
+            cwd_env = os.path.join(cwd_dir, ".env")
+            repo_env = os.path.join(repo_dir, ".env")
+
+            with open(explicit_env, "w", encoding="utf-8") as f:
+                f.write("JUDGE_MODEL=from-explicit\nCRITIC_PERSONA=security-auditor\n")
+            with open(cwd_env, "w", encoding="utf-8") as f:
+                f.write("JUDGE_MODEL=from-cwd\nCRITIC_PERSONA=staff-engineer\nGEMINI_API_KEY=from-cwd-key\n")
+            with open(repo_env, "w", encoding="utf-8") as f:
+                f.write("GEMINI_API_KEY=from-root-key\nRIVAL_NAME=RootRival\n")
+
+            with patch.object(llm_critic, "load_dotenv_file", side_effect=llm_critic._read_dotenv_file):
+                merged = llm_critic.load_dotenv_env(
+                    cwd=cwd_dir,
+                    env_file=explicit_env,
+                    base_env={"JUDGE_MODEL": "from-shell"},
+                    repo_root=repo_dir,
+                )
+
+        # Shell env wins over --env-file, cwd .env, and repo root .env
+        self.assertEqual(merged["JUDGE_MODEL"], "from-shell")
+        # --env-file wins over cwd .env
+        self.assertEqual(merged["CRITIC_PERSONA"], "security-auditor")
+        # cwd .env wins over repo root .env
+        self.assertEqual(merged["GEMINI_API_KEY"], "from-cwd-key")
+        # repo root .env fills values absent from higher-precedence sources
+        self.assertEqual(merged["RIVAL_NAME"], "RootRival")
+
+    @patch("llm_critic.collect_repo_context", return_value=("app.py", "+x = 1", "--- FILE: app.py ---\nx = 1", 20))
+    def test_dotenv_main_loads_provider_key_and_persona_from_env_file(self, _mock_ctx):
+        captured = {}
+
+        def fake_api(**kwargs):
+            captured["provider"] = kwargs["provider"]
+            captured["api_key"] = kwargs["api_key"]
+            captured["model"] = kwargs["model"]
+            captured["system"] = kwargs["messages"][0]["content"]
+            return "PASS"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, ".env")
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "GEMINI_API_KEY=gem-from-dotenv\n"
+                    "CRITIC_PERSONA=security-auditor\n"
+                )
+
+            def isolated_load_dotenv_env(cwd="", env_file="", base_env=None, repo_root=None):
+                return llm_critic.load_dotenv_env.__wrapped__(cwd, env_file, base_env, tmpdir) if hasattr(llm_critic.load_dotenv_env, "__wrapped__") else orig_load_dotenv_env(cwd=cwd, env_file=env_file, base_env=base_env, repo_root=tmpdir)
+
+            orig_load_dotenv_env = llm_critic.load_dotenv_env
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch.object(llm_critic, "load_dotenv_file", side_effect=llm_critic._read_dotenv_file), \
+                 patch.object(llm_critic, "load_dotenv_env", side_effect=isolated_load_dotenv_env), \
+                 patch.object(llm_critic, "JUDGE_API_KEY", ""), \
+                 patch.object(llm_critic, "JUDGE_BASE_URL", ""), \
+                 patch.object(llm_critic, "JUDGE_MODEL", ""), \
+                 patch.object(llm_critic, "JUDGE_PROVIDER", ""), \
+                 patch.object(llm_critic, "RIVAL_API_KEY", ""), \
+                 patch.object(llm_critic, "RIVAL_BASE_URL", ""), \
+                 patch.object(llm_critic, "RIVAL_MODEL", ""), \
+                 patch.object(llm_critic, "RIVAL_PROVIDER", ""), \
+                 patch.object(llm_critic, "call_chat_api", side_effect=fake_api), \
+                 patch.object(sys, "stdin", io.StringIO("")), \
+                 patch.object(sys, "argv", ["llm_critic.py", "--env-file", env_path, "--cwd", tmpdir, "--prompt", "Check auth"]):
+                with self.assertRaises(SystemExit) as cm:
+                    llm_critic.main()
+                self.assertEqual(cm.exception.code, 0)
+
+        self.assertEqual(captured["provider"], "gemini")
+        self.assertEqual(captured["api_key"], "gem-from-dotenv")
+        self.assertTrue(captured["model"].startswith("gemini-"))
+        self.assertIn("Application Security Engineer", captured["system"])
 
 
 if __name__ == "__main__":

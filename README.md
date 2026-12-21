@@ -22,7 +22,9 @@ Unlike **LLM-as-a-Judge** (which scores outputs offline), **LLM-as-a-Critic** in
 
 ## Supported AI Providers
 
-Export **any standard provider API key** for zero-config auto-detection, or explicitly select `JUDGE_PROVIDER` / `RIVAL_PROVIDER` (or `--provider` / `--rival-provider` CLI flags):
+Configure **any standard provider API key** via shell environment variables **or a `.env` file** for zero-config auto-detection, or explicitly select `JUDGE_PROVIDER` / `RIVAL_PROVIDER` (or `--provider` / `--rival-provider` CLI flags).
+
+`.env` files are loaded automatically (zero dependencies, fail-open) with precedence: **CLI flags → shell environment → `--env-file <path>` → `<cwd>/.env` → `<desi-uncle>/.env`**.
 
 | Provider (`--provider`) | Protocol | Auto-Detected Env Key(s) | Default Model |
 | :--- | :--- | :--- | :--- |
